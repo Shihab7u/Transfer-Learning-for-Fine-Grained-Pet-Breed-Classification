@@ -1,0 +1,19 @@
+# Data (large, not redistributed)
+data/oxford-iiit-pet/
+*.tar.gz
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Large generated artefacts
+results/features/*.npz
+results/checkpoints/*.pt
+
+# LaTeX intermediates
+report/*.aux
+report/*.log
+report/*.out
+report/*.toc

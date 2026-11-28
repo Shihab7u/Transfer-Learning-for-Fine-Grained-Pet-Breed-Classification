@@ -1,0 +1,278 @@
+\documentclass[10pt]{article}
+\usepackage[a4paper,margin=2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{microtype}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xcolor}
+\usepackage{caption}
+\captionsetup{font=small,labelfont=bf,skip=3pt}
+\setlength{\parskip}{2pt}
+\setlength{\parindent}{0pt}
+\graphicspath{{../results/figures/}}
+
+\input{../results/tables/numbers.tex}
+
+\title{\vspace{-1.2cm}\textbf{Transfer Learning for Fine-Grained Pet Breed Classification}\\[2pt]
+\large A comparison of full fine-tuning, classifier-head training, and frozen features}
+\author{
+MD SHIHAB UDDIN\\
+\small Matricola: VR546076
+}
+\date{Computer Vision -Home Work (2)- Fall 2026}
+
+\begin{document}
+\maketitle
+\vspace{-0.6cm}
+
+\begin{center}
+\textbf{GitHub Repository:}
+\url{https://github.com/Shihab7u/Transfer-Learning-for-Fine-Grained-Pet-Breed-Classification.git}
+\end{center}
+
+\begin{abstract}
+\noindent
+I adapt ImageNet pretrained MobileNetV3-Small to the 37 breed classes of Oxford-IIIT Pet
+dataset and evaluate three transfer learning approaches with the same fixed data split
+and evaluation procedure: full fine tuning, training of the classifier head alone, and
+scikit-learn classifier on frozen penultimate features. Training the classifier head alone
+proves to be not only the most accurate but also the cheapest neural approach: \headAcc\%
+test accuracy (macro F1 \headFone\%) in \headTime{} minutes, which is significantly more accurate
+than full fine tuning (\fullAcc\%, macro F1 \fullFone\%, \fullTime{} minutes; McNemar $p\pFullHead$).
+Logistic regression on the same frozen features achieves \lrAcc\% (macro F1 \lrFone\%) in \lrTime{}
+minutes, \headLrDiff{} percentage points lower than the head but almost an order of magnitude
+cheaper. With about 3k training images, freezing the backbone helps to regularize
+training and beats updating all weights.
+\end{abstract}
+
+\section{Introduction}
+Fine-grained visual classification involves the discrimination of categories which have the same shape but different in terms of texture, color, and proportions. Oxford-IIIT Pet is a compact benchmark for this type of task: 37 cat and dog breeds with around 200 images per category, considerable variations in pose, scale, and illumination, and a noticeable domain shift from ImageNet. It is impossible to train a deep neural network from scratch on a small amount of data, so we begin from ImageNet-1K weights and consider how much of the model to fine-tune.
+
+The following comparison will be made of three approaches that are the same in terms of data, preprocessing and evaluation:
+(i) training the full network, (ii) freezing the convolutional feature extractor and training only the fully-connected head, and (iii) freezing the network and training a regular classifier on the 576-dimensional representation of the penultimate layer. Besides the accuracy and macro-F1, the number of trainable parameters and wall-clock cost will be reported.
+
+\section{Dataset and splits}
+The Oxford-IIIT Pet Dataset \cite{parkhi2012cats} consists of 37 different breeds (12 cats and 25 dogs)
+with 7,390 jpeg images. The images include annotations with breed identity, head bounding box, and pixel-level trimap, while we only need the annotations of breed identities. The dataset is intended for research purposes only, and hence the images are still governed by the usage policy of the web pages from where the images have been obtained. The dataset can be downloaded from \url{https://www.robots.ox.ac.uk/~vgg/data/pets/} through extraction of \texttt{images.tar.gz} and \texttt{annotations.tar.gz}.
+
+I use the official \texttt{trainval}/\texttt{test} splits, which contain a total of 7,349 images;
+all images are included, and 41 out of the 7,390 JPEG images in the archive are
+not mentioned in the lists and are thus ignored. The official
+trainval split (3,680 images) is divided once into 2,944 training and 736 validation
+images with an 80/20 stratified split by breed (seed 42); the 3,669 images from the
+test split remain untouched until the final evaluation. The per-breed counts can be seen
+in Table~\ref{tab:counts}. The split manifest files are stored in CSV format in the
+repository, meaning that all methods have the same set of images.
+
+\begin{table}[t]
+\centering
+\caption{Images per breed in each split. The official test partition is never used for
+training or model selection.}
+\label{tab:counts}
+\scriptsize
+\input{../results/tables/dataset_table.tex}
+\end{table}
+
+\paragraph{Preprocessing and augmentation.}
+All images are scaled using the transform corresponding to the pre-trained weights.
+For training, we apply \texttt{RandomResizedCrop(224, scale=(0.65,1))}, horizontal flips,
+as well as minor colour jittering (brightness/contrast 0.25, saturation 0.2, hue 0.03).
+Validation and test images are scaled such that the smaller size is 256 and then
+center-cropped to $224\times224$. All splits are normalized using ImageNet
+normalization ($\mu=[0.485,0.456,0.406]$, $\sigma=[0.229,0.224,0.225]$). Data augmentation
+is applied to the training set only. The dataset is nearly balanced (79-80 training
+images per breed), hence neither reweighting nor resampling is needed.
+
+\section{Methods}
+\subsection{Backbone and classifier head}
+All experiments use \texttt{torchvision.models.mobilenet\_v3\_small} with
+\texttt{MobileNet\_V3\_Small\_Weights.DEFAULT} (ImageNet-1K) \cite{howard2019mobilenetv3},
+implemented in PyTorch \cite{paszke2019pytorch}.
+The original 1,000-way final layer is replaced by \texttt{Linear(1024, 37)}, giving a
+network with 1,555,781 parameters in total. The classifier block is
+$\text{Linear}(576,1024) \rightarrow \text{Hardswish} \rightarrow \text{Dropout}(0.2)
+\rightarrow \text{Linear}(1024,37)$.
+
+\subsection{Adaptation strategies}
+\textbf{Full fine-tuning.} The whole network, including all convolutional layers, is
+trained (\fullParams{} trainable parameters).
+
+\textbf{Classifier-head training.} The feature extractor (\texttt{features} and
+\texttt{avgpool}) is frozen. The only trainable layers are \texttt{classifier[0]}
+($576\rightarrow1024$) and \texttt{classifier[3]} ($1024\rightarrow37$); Hardswish and
+Dropout layer has no parameters. Thus, we have \headParams{} trainable parameters, which constitute
+40.4\% of the full model. The frozen feature extractor remains in the evaluation mode all the time, so its BatchNorm running statistics remain on the ImageNet setting rather than drifting toward the pet training dataset; in the pilot experiment where we did not freeze the backbone, the statistics drifted and the macro-F1 decreased by more than six points.
+
+\textbf{Frozen features with a traditional classifier.} The frozen network maps each
+image into the 576-dimensional space of the \texttt{features} output followed by
+global average pooling, that is, the input of \texttt{classifier[0]}. Features are
+computed just once for train, validation, and test sets. A \texttt{StandardScaler} is fitted
+on the training features only and used on all folds. We compare multinomial
+logistic regression, linear SVM, and 500-tree random forest. For logistic regression
+and SVM the regularization strength is tuned using validation macro-F1 score over
+$C\in\{10^{-3},10^{-2},10^{-1},1\}$. The random forest uses scikit-learn default values
+with \texttt{sqrt} feature subsampling \cite{pedregosa2011sklearn}. Dimensionality
+reduction is not needed at 576 dimensions.
+
+\subsection{Training protocol and model selection}
+For both neural networks, we use AdamW, batch size 32, cross entropy with label smoothing
+of 0.1, and one-epoch linear warm-up with cosine decay. For full fine-tuning, we train for
+12 epochs at $\mathrm{lr}=3\times10^{-4}$; for head-only training, 15 epochs at
+$\mathrm{lr}=10^{-3}$. The weight decay rate is $10^{-4}$ for both configurations. We
+train using CPU bfloat16 autocast. Each epoch, we calculate the validation accuracy and
+macro-F1, and keep the checkpoint that obtains the best validation macro-F1. The test set
+is never used for early stopping, hyperparameter tuning, or threshold tuning. All
+experiments use seed 42 for Python, NumPy, and PyTorch; deterministic algorithms are
+requested where possible. The chosen checkpoint is tested on the test set exactly once.
+Training times are measured on the same 4-core CPU machine for all methods; the scikit-learn
+times include the one-time feature extraction (\extractTime{} minutes).
+
+\section{Results}
+A summary of the experimental results and costs is shown in Table~\ref{tab:results}. 
+Training on the head only achieves the best test accuracy (\headAcc\%, macro F1 \headFone\%)
+and performs significantly better than full fine-tuning (\fullAcc\%; exact McNemar $p\pFullHead$)
+and logistic regression using frozen embeddings (\lrAcc\%; $p\pHeadLr$).
+The accuracy of full fine-tuning and logistic regression is the same 
+($p\pFullLr$), and among the \lrErrors{} logistic-regression failures, 
+\sharedErrors{} are also failures of full fine-tuning.
+Linear SVM yields the test accuracy of \svmAcc\% and the random forest \rfAcc\% among
+other non-neural models. Validation agrees with the test ranking of the two neural models
+(head \headVal\% versus full \fullVal\%).
+
+\begin{table}[t]
+\centering
+\caption{{Test Results (Official test split, evaluation single run). ``Train acc.''
+stands for the accuracy of the un-augmented training dataset of the chosen checkpoint;
+``Gap'' stands for train minus test accuracy in percent. Time spent on scikit-learn models
+contains a common \extractTime-minute feature extraction, and the number of parameters of
+such models is the number of classifier coefficients ($576 \times 37 + 37$).}}
+\label{tab:results}
+\footnotesize
+\input{../results/tables/results_table.tex}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{training_curves.pdf}
+\caption{Validation behaviour of the two neural strategies. Full fine-tuning improves
+steadily; head-only training converges faster and ends at a higher validation macro-F1.}
+\label{fig:curves}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{confusion_pair.pdf}
+\caption{Row-normalised confusion matrices on the test set (rows: true breed, columns:
+predicted breed). Full fine-tuning (left) and classifier-head training (right) share the
+same class order. Full-size versions for all approaches, including logistic regression,
+are in \texttt{results/figures/}.}
+\label{fig:confusion}
+\end{figure}
+
+\paragraph{Confusion structure.}
+The errors occur mostly with breeds that look alike. The biggest confusion for the best
+classifier (head only) is \topPairA{} classified as \topPairB{}
+(\topPairCount{} examples, \topPairFrac\% of that class); the top ten off-diagonal values
+are listed in Table~\ref{tab:confusions}. Cat breeds with similar fur patterns (such as
+Birman and Ragdoll, British Shorthair and Russian Blue, Persian and Maine Coon), and the
+bull terriers breeds are always confused, whereas breeds that stand out from each other
+are almost never classified incorrectly. The worst performing breed according to F1 score
+is \worstClass{} (F1 \worstFone\% ), the best one is \bestClass{} (F1 \bestFone\% ). 
+Figure~\ref{fig:examples} depicts the most confident correct and incorrect predictions
+of the classifier-head model; the mistakes usually arise from weird poses, heavy occlusion,
+or dominating background.
+
+\begin{table}[t]
+\centering
+\caption{Largest off-diagonal entries of the classifier-head confusion matrix (best model).}
+\label{tab:confusions}
+\small
+\input{../results/tables/top_confusions_table.tex}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{examples_head.pdf}
+\caption{Most confident correct (top row) and incorrect (bottom row) test predictions of
+the classifier-head model, with predicted confidence.}
+\label{fig:examples}
+\end{figure}
+
+\section{Discussion}
+\paragraph{Accuracy versus cost.}
+The balance in this paper is tipped toward head training: this method is more accurate (\headAcc\%)
+than full fine-tuning (\fullTime) and costs \headTime{} minutes, including \headParams{}
+parameters. Compared to the best method, full fine-tuning is \timeRatioFH$\times$ more
+expensive and \fullHeadDiff{} points less accurate ($p\pFullHead$). While frozen-feature
+linear classifier costs even less (\lrTime) than any other method (\fullTime{} minutes for full
+fine-tuning) and performs just \headLrDiff{} points below the best approach, so it is the
+correct way when compute budget is limited. The nonlinear head training is still valuable due to
+the extra number of its parameters compared to the linear approach ($p\pHeadLr$).
+In other words, the orderings of costs and performance do not coincide here: the
+most expensive technique fails, while the cheapest one succeeds.
+
+\paragraph{Overfitting and generalization.}
+Each model is trained close to perfect on the training data, but there are
+discrepancies. Full fine-tuning attains \fullTrainAcc\% training accuracy (gap
+\fullGap{}~pp), head-only training \headTrainAcc\% (gap \headGap{}~pp), and logistic
+regression \lrTrainAcc\% (gap \lrGap{}~pp), while the 500-tree random forest memorizes
+the training set. The head matches the training set even better than full fine-tuning,
+while generalizing better, thus pinpointing the issue with adaptable filters rather than
+with the classifier itself: the frozen ImageNet features are kept constant at test time,
+so the head can memorize without modifying the representation, unlike full fine-tuning,
+which adapts the filters to the training data. The gap alone cannot rank the models,
+thus we choose based on validation macro-F1 and compare on test using paired tests.
+
+\paragraph{Errors and limitations.}
+However, the confusion is a sign of true fine ambiguity, rather than chance failure. The
+errors are often between breeds that only differ by their ears, muzzle or coat colour.
+Some images also have more than one animal in them or a small object in a large
+background image. The model receives centre crop of the image and no segmentation
+mask, so the context of the background may be more important for the prediction. The
+224 pixels input size does not allow the model to detect fine textures that could help,
+for example, to distinguish between terriers.
+
+This project has a number of limitations. Firstly, we utilize only one random seed and one
+train/validation split, meaning that there will be no re-training variability measured – the McNemar's paired test evaluates test-set noise using the same prediction in both cases. Since the test set size is big (3,669 images), the error in binomial proportion equals 0.7 points. All our experiments of neural training have been performed with the utilization of 4-core CPU with bfloat16 autocast – this method is reproducible but very slow and may yield slightly different results than full-precision GPU training. We only used one architecture and one set of hyperparameters for each fine-tuning type; a learning-rate sweep for full fine-tuning may affect the result. Finally, our dataset is licensed exclusively for research use and consists of the web-sourced images, meaning that there may be label and image duplication issues.
+
+\section{Reproducibility}
+The source code, split manifests, saved metrics, checkpoints, and figure generation
+scripts are publicly available at \url{https://github.com/Shihab7u/Transfer-Learning-for-Fine-Grained-Pet-Breed-Classification.git}.\\
+The repository also includes the image-wise test-time predictions and scripts for generating
+all the tables and figures. The environment is Python 3.13.9, PyTorch 2.15.0+cpu, TorchVision 0.29.2,
+scikit-learn 1.9.1, SciPy 1.18.1, NumPy 2.5.4, pandas 3.1.1, and Matplotlib 3.11.2. The README file
+contains the download instructions and the exact commands to run all three approaches.
+Seeds for Python, NumPy, and PyTorch are set to 42, the split is cached instead of
+regenerated, and deterministic routines are requested (using \texttt{warn\_only} due to
+some CPU kernels lacking determinism). Other randomness sources include thread scheduling,
+bfloat16 computation, and software library versions.
+
+\begin{thebibliography}{9}
+\bibitem{parkhi2012cats}
+O.~M. Parkhi, A.~Vedaldi, A.~Zisserman, and C.~V. Jawahar.
+\newblock Cats and Dogs.
+\newblock In \emph{IEEE Conference on Computer Vision and Pattern Recognition (CVPR)},
+2012.
+
+\bibitem{howard2019mobilenetv3}
+A.~Howard, M.~Sandler, G.~Chu, L.-C. Chen, B.~Chen, M.~Tan, W.~Wang, Y.~Zhu,
+R.~Pang, V.~Vasudevan, Q.~V. Le, and H.~Adam.
+\newblock Searching for MobileNetV3.
+\newblock In \emph{Proceedings of the IEEE/CVF International Conference on Computer
+Vision (ICCV)}, 2019.
+
+\bibitem{pedregosa2011sklearn}
+F.~Pedregosa et al.
+\newblock Scikit-learn: Machine Learning in Python.
+\newblock \emph{Journal of Machine Learning Research}, 12:2825--2830, 2011.
+
+\bibitem{paszke2019pytorch}
+A.~Paszke et al.
+\newblock PyTorch: An Imperative Style, High-Performance Deep Learning Library.
+\newblock In \emph{Advances in Neural Information Processing Systems (NeurIPS)}, 2019.
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,12 @@
+{
+  "seed": 42,
+  "val_fraction": 0.2,
+  "protocol": "official test.txt held out; trainval.txt split with sklearn.train_test_split(test_size=0.2, stratify=breed)",
+  "sizes": {
+    "test": 3669,
+    "train": 2944,
+    "val": 736
+  },
+  "n_trainval_source": 3680,
+  "n_test_source": 3669
+}
